@@ -10,11 +10,12 @@ CONTACT SHARING RULE (selected workers only)
 """
 import logging
 
+
 from app.auth.db import admin_db
 
 logger = logging.getLogger(__name__)
 
-SELECTED_TYPE = "application_selected"
+SELECTED_TYPE = "application_accepted"
 UNAVAILABLE_NOTE = "These contact details are no longer available because this application is no longer selected."
 
 
@@ -40,7 +41,7 @@ def _contact_for_employer(employer_id: str) -> dict:
 
 
 def attach_contacts(items: list[dict], worker_id: str) -> list[dict]:
-    """Add `contact_available` / `contact` to application_selected notifications. Other types are untouched."""
+    """Add `contact_available` / `contact` to application_accepted notifications. Other types are untouched."""
     selected = [i for i in items if i.get("type") == SELECTED_TYPE]
     if not selected:
         return items
@@ -67,3 +68,23 @@ def attach_contacts(items: list[dict], worker_id: str) -> list[dict]:
         else:
             item["contact_available"], item["contact"], item["contact_note"] = False, None, UNAVAILABLE_NOTE
     return items
+
+
+def create_notification(
+    user_id: str,
+    notification_type: str,
+    title: str,
+    body: str,
+    data: dict[str, Any] | None = None,
+) -> None:
+    """Persist an in-app notification; notification failures never undo core actions."""
+    try:
+        admin_db.table("notifications").insert({
+            "user_id": str(user_id),
+            "type": notification_type,
+            "title": title,
+            "body": body,
+            "data": data or {},
+        }).execute()
+    except Exception:
+        logger.exception("Could not create notification type=%s user=%s", notification_type, user_id)

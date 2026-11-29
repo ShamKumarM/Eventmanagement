@@ -13,9 +13,11 @@ from app.applications.deps import get_current_worker   # reuse the shared worker
 from app.auth.db import admin_db
 from app.auth.deps import get_current_user
 from app.jobs.schemas import JobStatus, today_ist
+from app.jobs.expiry import job_is_expired
 from app.jobs.reactions import attach_reaction_counts, attach_employer_names
 
 from .geo import RADIUS_KM, rank_nearby, resolve_area
+from .matching import build_top_picks
 
 router = APIRouter(tags=["recommendations"])
 
@@ -100,7 +102,7 @@ def worker_home_recommendations(
     user_id = str(user.id)
     profile_rows = (
         admin_db.table("profiles")
-        .select("role, role_selected")
+        .select("role, role_selected, gender")
         .eq("id", user_id)
         .limit(1)
         .execute()
@@ -141,6 +143,7 @@ def worker_home_recommendations(
             "start_time, end_time, workers_required, salary_per_worker, "
             "payment_type, venue_name, address, area, city, district, state, "
             "food_provided, transport_provided, dress_code, status, "
+            "male_required, female_required, trans_required, "
             "job_categories(name)"
         )
         .eq("status", JobStatus.open.value)
@@ -159,7 +162,7 @@ def worker_home_recommendations(
         query = query.order("salary_per_worker", desc=True)
     else:
         query = query.order("job_date")
-    jobs = query.execute().data or []
+    jobs = [job for job in (query.execute().data or []) if not job_is_expired(job)]
 
     def searchable(job: dict) -> str:
         category = job.get("job_categories") or {}
@@ -255,8 +258,69 @@ def worker_home_recommendations(
     if not experience_jobs:
         experience_jobs = jobs[:]
 
+    worker_gender = profile_rows[0].get("gender")
+    gender_jobs = []
+    if worker_gender in {"male", "female", "trans"}:
+        quota_column = {"male": "male_required", "female": "female_required", "trans": "trans_required"}[worker_gender]
+        gender_jobs = [
+            job for job in jobs
+            if (
+                # Legacy jobs with no gender allocation remain open to everyone.
+                job.get("male_required") is None
+                and job.get("female_required") is None
+                and job.get("trans_required") is None
+            ) or int(job.get(quota_column) or 0) > 0
+        ]
+
+    # Strict Top Picks: exact district, exact area, exact job-title/skill,
+    # and remaining capacity for the worker's registered gender.
+    selected_total_by_job: dict[str, int] = {}
+    selected_gender_by_job: dict[str, dict[str, int]] = {}
+    candidate_ids = [str(job["id"]) for job in jobs if job.get("id")]
+    if candidate_ids:
+        selected_applications = (
+            admin_db.table("applications")
+            .select("job_id, worker_id")
+            .in_("job_id", candidate_ids)
+            .eq("status", "selected")
+            .execute()
+        ).data or []
+        selected_worker_ids = sorted({str(row["worker_id"]) for row in selected_applications if row.get("worker_id")})
+        gender_by_worker: dict[str, str] = {}
+        if selected_worker_ids:
+            selected_profiles = (
+                admin_db.table("profiles")
+                .select("id, gender")
+                .in_("id", selected_worker_ids)
+                .execute()
+            ).data or []
+            gender_by_worker = {
+                str(row["id"]): str(row.get("gender") or "").lower()
+                for row in selected_profiles
+            }
+        for row in selected_applications:
+            job_id = str(row.get("job_id") or "")
+            worker_id = str(row.get("worker_id") or "")
+            if not job_id:
+                continue
+            selected_total_by_job[job_id] = selected_total_by_job.get(job_id, 0) + 1
+            selected_gender = gender_by_worker.get(worker_id)
+            if selected_gender in {"male", "female", "trans"}:
+                by_gender = selected_gender_by_job.setdefault(job_id, {})
+                by_gender[selected_gender] = by_gender.get(selected_gender, 0) + 1
+
+    top_picks = build_top_picks(
+        jobs=jobs,
+        skill_names=[str(item.get("name") or "") for item in skills],
+        preferred_district=preferred_district,
+        preferred_area=preferred_area,
+        gender=worker_gender,
+        selected_total_by_job=selected_total_by_job,
+        selected_gender_by_job=selected_gender_by_job,
+    )
+
     unique_jobs = {}
-    for section in [skill_sections, [{"items": location_jobs}], [{"items": experience_jobs}], [{"items": jobs}]]:
+    for section in [skill_sections, [{"items": top_picks}], [{"items": location_jobs}], [{"items": experience_jobs}], [{"items": gender_jobs}], [{"items": jobs}]]:
         for group in section:
             for item in group.get("items", []):
                 unique_jobs[str(item["id"])] = item
@@ -270,11 +334,23 @@ def worker_home_recommendations(
                     "skill": requested_skill or None, "search": search_term or None, "sort_by": sort_by},
         "experience_level": experience,
         "experience_label": experience_labels.get(experience, experience.replace("_", " ").title()),
+        "gender": worker_gender,
         "skills": skills,
+        "top_picks": {
+            "count": len(top_picks),
+            "matching": {
+                "district": preferred_district or None,
+                "area": preferred_area or None,
+                "gender": worker_gender,
+                "skill_titles": [str(item.get("name") or "") for item in skills],
+            },
+        },
         "sections": {
+            "top_picks": top_picks,
             "skills": skill_sections,
             "location": location_jobs[:20],
             "experience": experience_jobs[:20],
+            "gender": gender_jobs[:20],
             "all_jobs": jobs[:30],
         },
     }

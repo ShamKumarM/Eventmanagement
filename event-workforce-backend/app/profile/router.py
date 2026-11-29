@@ -35,7 +35,7 @@ WORKER_REQUIRED_FIELDS = {
 def _profile_or_404(user_id: str) -> dict[str, Any]:
     result = (
         admin_db.table("profiles")
-        .select("id, full_name, phone, avatar_url, role, role_selected, created_at, updated_at")
+        .select("id, full_name, phone, gender, avatar_url, role, role_selected, created_at, updated_at")
         .eq("id", user_id)
         .limit(1)
         .execute()
@@ -112,6 +112,17 @@ class SharedProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     full_name: str | None = Field(default=None, min_length=2, max_length=100)
     phone: str | None = Field(default=None, min_length=7, max_length=20)
+    gender: str | None = None
+
+    @field_validator("gender")
+    @classmethod
+    def validate_gender(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        cleaned = value.strip().lower()
+        if cleaned not in {"male", "female", "trans"}:
+            raise ValueError("Choose Male, Female, or Other gender.")
+        return cleaned
 
     @field_validator("full_name")
     @classmethod
@@ -182,7 +193,7 @@ class WorkerProfileUpdate(BaseModel):
 class SkillSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # Empty list is valid: it lets a worker remove every previously selected skill.
-    skill_ids: list[int] = Field(default_factory=list, max_length=13)
+    skill_ids: list[int] = Field(default_factory=list, max_length=80)
 
     @field_validator("skill_ids")
     @classmethod
@@ -394,7 +405,8 @@ def list_skills(user=Depends(get_current_user)):
     """List active skills from the existing skills table."""
     _profile_or_404(str(user.id))
     try:
-        result = admin_db.table("skills").select("id, name").order("id").execute()
+        result = (admin_db.table("skills").select("id, name")
+                  .eq("is_active", True).order("id").execute())
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Could not load skills.") from exc
     return result.data or []
@@ -476,7 +488,9 @@ def replace_worker_skills(payload: SkillSelection, user=Depends(get_current_user
     _require_role(profile, "worker")
 
     if payload.skill_ids:
-        valid_result = admin_db.table("skills").select("id").in_("id", payload.skill_ids).execute()
+        valid_result = (admin_db.table("skills").select("id")
+                        .in_("id", payload.skill_ids)
+                        .eq("is_active", True).execute())
         valid_ids = {int(row["id"]) for row in (valid_result.data or [])}
     else:
         valid_ids = set()
