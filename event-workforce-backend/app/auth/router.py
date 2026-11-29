@@ -59,7 +59,7 @@ def register(payload: RegisterRequest):
                 "password": payload.password,
                 "options": {
                     "data": {"full_name": payload.full_name},
-                    "redirect_to": CONFIRM_EMAIL_REDIRECT_URL,
+                    "email_redirect_to": CONFIRM_EMAIL_REDIRECT_URL,
                 },
             }
         )
