@@ -5,7 +5,7 @@ from html import escape
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse
 
-from app.core.config import RECOVERY_REDIRECT_URL
+from app.core.config import RECOVERY_REDIRECT_URL, CONFIRM_EMAIL_REDIRECT_URL
 from app.auth.deps import get_current_user
 from app.auth.schemas import (
     CompletePasswordResetRequest,
@@ -57,7 +57,10 @@ def register(payload: RegisterRequest):
             {
                 "email": str(payload.email),
                 "password": payload.password,
-                "options": {"data": {"full_name": payload.full_name}},
+                "options": {
+                    "data": {"full_name": payload.full_name},
+                    "redirect_to": CONFIRM_EMAIL_REDIRECT_URL,
+                },
             }
         )
 
@@ -427,6 +430,37 @@ document.getElementById("reset-form").addEventListener("submit", async event => 
   }
 });
 </script>
+</body>
+</html>"""
+    return HTMLResponse(content=html)
+
+
+@router.get("/confirm-email", response_class=HTMLResponse)
+def confirm_email_page():
+    """Show a confirmation page after the user clicks the email confirmation link."""
+    html = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Email Confirmed | Event Workforce</title>
+<style>
+body{font-family:Arial,sans-serif;background:#f3f4f6;margin:0;min-height:100vh;display:grid;place-items:center;color:#111827}
+.card{background:#fff;padding:30px;border-radius:16px;width:min(400px,85%);box-shadow:0 10px 35px #0001;text-align:center}
+h1{font-size:25px;margin-top:0;color:#15803d}
+p{line-height:1.6;color:#4b5563}
+.button{display:inline-block;margin-top:22px;padding:13px 24px;border:0;border-radius:8px;background:#2563eb;color:white;font-weight:bold;text-decoration:none}
+.button:hover{background:#1d4ed8}
+.hint{font-size:13px;color:#6b7280;margin-top:12px}
+</style>
+</head>
+<body>
+<main class="card">
+<h1>✅ Your email is confirmed</h1>
+<p>You can now log in and continue to the app.</p>
+<a href="https://yourapp.com/dashboard" class="button">Continue to App</a>
+<p class="hint">Replace the button link with your actual app URL.</p>
+</main>
 </body>
 </html>"""
     return HTMLResponse(content=html)
