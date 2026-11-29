@@ -1,0 +1,99 @@
+
+name: Deploy Gigscart Backend to AWS Lightsail
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gigscart-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy FastAPI Backend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.LIGHTSAIL_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/gigscart_deploy
+          chmod 600 ~/.ssh/gigscart_deploy
+
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Deploy backend to Lightsail
+        env:
+          HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          USER: ${{ secrets.LIGHTSAIL_USER }}
+        run: |
+          ssh -i ~/.ssh/gigscart_deploy \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            "$USER@$HOST" 'bash -s' <<'REMOTE_SCRIPT'
+
+          set -Eeuo pipefail
+
+          DEPLOY_PATH="/var/www/gigscart/source/event-workforce-backend"
+          VENV_PATH="/var/www/gigscart/venv"
+          SERVICE="gigscart.service"
+
+          echo "Starting Gigscart deployment..."
+
+          cd "$DEPLOY_PATH"
+
+          echo "Fetching master..."
+          git fetch origin master
+
+          echo "Updating backend source..."
+          git reset --hard origin/master
+
+          echo "Activating virtual environment..."
+          source "$VENV_PATH/bin/activate"
+
+          echo "Installing dependencies..."
+          python -m pip install -r requirements.txt
+
+          echo "Restarting FastAPI..."
+          sudo -n /usr/bin/systemctl restart "$SERVICE"
+
+          echo "Checking service..."
+          sudo -n /usr/bin/systemctl is-active --quiet "$SERVICE"
+
+          echo "Checking API health..."
+
+          for attempt in $(seq 1 10); do
+            if curl --fail --silent --show-error \
+              --max-time 5 \
+              http://127.0.0.1:8000/health; then
+
+              echo ""
+              echo "Gigscart deployment successful!"
+              exit 0
+            fi
+
+            echo "Attempt $attempt failed. Retrying..."
+            sleep 3
+          done
+
+          echo "Health check failed!"
+          sudo journalctl -u "$SERVICE" -n 80 --no-pager
+          exit 1
+
+          REMOTE_SCRIPT
+
+      - name: Deployment success
+        if: success()
+        run: echo "Gigscart backend deployed successfully!"
